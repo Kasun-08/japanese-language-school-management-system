@@ -73,6 +73,10 @@ Use a modular monolith architecture. The application is deployed as one Next.js 
 
 - The server validates the input, checks the user's session and permissions, and applies business rules.
 
+- For timetable changes, server-side business logic checks for overlapping class, teacher and room bookings before saving. These checks must be applied to every create or update operation, not only in the calendar interface.
+
+- For attendance, the server issues a meeting-specific code that expires after one minute, verifies the student's active enrollment and records a valid check-in as pending. Only an authorized teacher can confirm or change the attendance record. The server recalculates attendance percentages and creates low-attendance notifications when the percentage drops below 80%.
+
 - The server accesses PostgreSQL through Prisma.
 
 - The application returns the result and updates the user interface.
@@ -121,6 +125,23 @@ Upload or link course materials.
 
 Add calendar showing daily timetables and school holidays.
 
+### Timetable and room scheduling
+
+Provide an Outlook-style day and week calendar. Administrators configure the school periods for each academic term, including their labels, start and end times, and whether each period is for a class or a break. Period lengths and times must be configurable by the school. For example:
+
+| Period | Example time | Type |
+| --- | --- | --- |
+| 1st period | 08:00–10:00 | Class |
+| 2nd period | 10:00–12:00 | Class |
+| Lunch interval | 12:00–13:00 | Break |
+| 3rd period | 13:00–14:00 | Class |
+
+Create a schedule entry for each class meeting, recording its class, teacher, room, day and time. Meetings can repeat weekly during a defined date range, and authorized staff can make a one-time change when needed. Show a selected class's weekly timetable and provide a school-wide calendar view to compare classes and room use.
+
+Before saving or changing a meeting, the server checks that the class, teacher and room are available for the full time slot. Reject conflicting bookings and explain the conflict to the user. When applicable, also check that enrolled students are not scheduled for two classes at once. Keep previous timetable configurations and meetings so schedule changes do not alter historical records.
+
+When a student is promoted, end their enrollment in the previous class and create a new enrollment in the next class with its start date. Use the student's active enrollment to show their current timetable, while keeping past attendance and grades associated with the class where they were earned.
+
 6.5 Assignment and homework management
 
 Teachers create assignments with instructions and deadlines.
@@ -135,11 +156,15 @@ Track late, missing and resubmitted work.
 
 6.6 Attendance management
 
-Record attendance, absence and lateness.
+For each scheduled class meeting, the teacher starts attendance by generating a temporary code. The code is valid for one minute and is tied to that meeting. All enrolled students in the meeting can submit the same shared code once during that minute; each student's check-in is recorded separately as pending confirmation. Store only a secure hash of the code, expire it automatically, and limit incorrect attempts.
 
-View attendance history by student and class.
+On the teacher's attendance page, show submitted check-ins as pending. The teacher manually confirms each student's attendance and can mark the student present, late, absent or excused according to school policy. The teacher can also record attendance for students who did not submit the code. Keep who confirmed or changed each record and when it happened.
 
-Generate attendance summaries.
+Calculate each student's attendance percentage from the class meetings they were expected to attend during their enrollment dates. Define the school's policy for how late and excused records affect the percentage. Recalculate the percentage when an attendance record or enrollment changes.
+
+Show attendance percentages and detailed records according to role: administrators can view school-wide attendance; teachers can view their assigned classes and students; students can view their own percentage and history.
+
+When a student's percentage falls below 80%, notify the student and the teachers responsible for the student's current class. Avoid sending duplicate alerts for the same drop; send another alert only after the percentage has recovered to 80% or more and later falls below it again.
 
 6.7 Learning progress and assessment
 
@@ -169,17 +194,21 @@ Design the relational database before implementing the main workflows. The follo
 | students | id, user_id, student_number, profile and enrollment details |
 | teachers | id, user_id, staff_number, department or profile details |
 | courses | id, course_name, level, description |
-| classes | id, course_id, teacher_id, class_name, schedule |
-| enrollments | id, student_id, class_id, enrolled_at, status |
+| classes | id, course_id, class_name, level, academic_term, status |
+| rooms | id, room_name, capacity, status |
+| timetable_periods | id, academic_term, label, start_time, end_time, type (class or break), effective_from, effective_to |
+| class_meetings | id, class_id, teacher_id, room_id, period_id (optional), schedule_type (weekly or one-time), weekday (weekly), meeting_date (one-time), start_time, end_time, effective_from, effective_to |
+| enrollments | id, student_id, class_id, start_date, end_date, status |
 | assignments | id, class_id, title, instructions, due_at, created_by |
 | submissions | id, assignment_id, student_id, file_key, submitted_at, status |
 | feedback | id, submission_id, teacher_id, grade, comments, reviewed_at |
-| attendance | id, student_id, class_id, attendance_date, status, recorded_by |
+| attendance_sessions | id, class_meeting_id, meeting_date, code_hash, code_expires_at, status |
+| attendance | id, attendance_session_id, student_id, status (pending, present, late, absent, excused), code_submitted_at, confirmed_by, confirmed_at, updated_at |
 | assessments | id, class_id, title, assessment_date, maximum_score |
 | assessment_results | id, assessment_id, student_id, score, comments |
-| notifications | id, user_id, type, message, read_at, created_at |
+| notifications | id, user_id, type (including low_attendance), message, read_at, created_at |
 
-Recommended relationships: users have one role-specific student or teacher profile where applicable; students and classes are connected through enrollments; classes contain assignments; assignments have student submissions; submissions can have teacher feedback. Use foreign keys, unique constraints and indexes to protect data integrity.
+Recommended relationships: users have one role-specific student or teacher profile where applicable; students and classes are connected through dated enrollments; classes have scheduled meetings linked to teachers and rooms; each scheduled occurrence has an attendance session, with at most one attendance record per student per session; classes contain assignments; assignments have student submissions; submissions can have teacher feedback. Use foreign keys, unique constraints and indexes to protect data integrity. Check teacher, room and class time overlaps in server-side business logic, and retain dated enrollment, schedule and attendance records for history. Recalculate attendance percentages from session records rather than storing a value that can become stale, and create notifications for both the student and responsible teachers when the percentage drops below 80%.
 
 ## 8. Agile Development Methodology
 
